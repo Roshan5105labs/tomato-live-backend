@@ -48,10 +48,27 @@ def answer(question, data, order):
     status = results["get_order_status"]
     delay = results["classify_delay_reason"]
     eta = status["eta_minutes"]
-    reply = f"Your order is {status['status'].lower().replace('_', ' ')}. {delay['explanation']}"
+    intent = question.lower()
+    order_status = status["status"].lower().replace("_", " ")
+
+    if any(word in intent for word in
+        ("why", "late", "delay", "long", "slow")):
+
+        reply = f"Current delivery situation: {delay['explanation']}"
+
+    else:
+        reply = f"Your order is currently {order_status}."
+
+        if status["status"] == "READY":
+            if status["rider_id"] is None:
+                reply += " Your food is awaiting rider assignment."
+            else:
+                reply += " A rider has been assigned."
+
     if eta is not None:
         reply += f" Estimated time remaining: {eta} minutes."
+
     elif status["status"] not in ("DELIVERED", "CANCELLED"):
-        reply += " An ETA is not available yet."
+        reply += " A reliable ETA is not available yet."
     return {"answer":reply,"order_id":data["id"],"status":status["status"],"delay_reason":delay["code"],
             "eta_minutes":eta,"mode":mode,"tool_calls":[{"name":name,"result":results[name]} for name in selected]}

@@ -22,7 +22,7 @@ from app.dispatch import accept_offer
 from app.dispatch_policy import rider_plan
 from app.payments import verify, apply_payment
 from app.support import answer
-from app.limits import limit
+from app.limits import limit, limit_eval
 
 def seed_demo():
     password = os.getenv("DEMO_PASSWORD")
@@ -42,17 +42,23 @@ async def lifespan(app):
     await run_in_threadpool(seed_demo)
     yield
 
-app = FastAPI(title="Tomato Live", version="1.0.0", description="Transactional order dispatch and live delivery tracking.", lifespan=lifespan)
+app = FastAPI(
+    title="Tomato Live",
+    version="1.0.0",
+    description="Transactional order dispatch and live delivery tracking.",
+    lifespan=lifespan,
+    strict_content_type=False,
+)
 
-def error(status, code, message, details=None):
+def error(status, code, message, details=None, *, headers=None):
     body = {"error":{"code":code,"message":message}}
     if details:
         body["error"]["details"] = details
-    return JSONResponse(status_code=status, content=body)
+    return JSONResponse(status_code=status, content=body, headers=headers)
 
 @app.exception_handler(APIError)
 async def api_error(request, exc):
-    return error(exc.status, exc.code, exc.message)
+    return error(exc.status, exc.code, exc.message, headers=exc.headers)
 
 @app.exception_handler(RequestValidationError)
 async def invalid(request, exc):
@@ -60,6 +66,8 @@ async def invalid(request, exc):
 
 @app.exception_handler(HTTPException)
 async def http_error(request, exc):
+    if exc.status_code == 413:
+        return error(413, "BODY_TOO_LARGE", "Request body too large")
     return error(exc.status_code, "HTTP_ERROR", str(exc.detail))
 
 @app.exception_handler(Exception)
@@ -87,10 +95,12 @@ def login(data: Login):
             fail(401, "INVALID_CREDENTIALS", "Invalid email or password")
         return {"id":actor.id,"role":actor.role,"token":token(actor),"access_token":token(actor),"token_type":"bearer"}
 
-@app.post("/api/eval/actors")
-def eval_actors(data: EvalActors):
+@app.post("/api/eval/actors", max_body_size=16 * 1024)
+def eval_actors(data: EvalActors, request: Request):
     if not flag("ENABLE_EVAL"):
         fail(404, "NOT_FOUND", "Evaluation hooks disabled")
+    client_ip = request.client.host if request.client else "unknown"
+    limit_eval(client_ip, data.riders + data.restaurants + data.customers)
     result = {"riders":[],"restaurants":[],"customers":[]}
     with Session.begin() as s:
         for kind, n in (("rider",data.riders),("restaurant",data.restaurants),("customer",data.customers)):
@@ -167,9 +177,12 @@ def accept(id: str, offerId: str, actor=Depends(current_actor)):
 
 @app.post("/api/payments/webhook")
 async def webhook(request: Request, x_signature: str | None = Header(default=None)):
-    raw = await request.body()
-    if len(raw) > 65536:
-        fail(413,"BODY_TOO_LARGE","Webhook too large")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 65536:
+            fail(413, "BODY_TOO_LARGE", "Webhook too large")
+        body.extend(chunk)
+    raw = bytes(body)
     verify(raw,x_signature)
     try:
         event = PaymentEventInput.model_validate_json(raw)

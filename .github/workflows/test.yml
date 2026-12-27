@@ -1,0 +1,27 @@
+name: Backend integration tests
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        bonuses: ["false", "true"]
+    defaults:
+      run:
+        working-directory: tomato-live
+    env:
+      COMPOSE_PROJECT_NAME: tomato-ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test against disposable PostgreSQL and Redis
+        run: |
+          docker compose --env-file .env.example -f compose.test.yaml run --rm --build \
+            -e ENABLE_ROUTE_BATCHING=${{ matrix.bonuses }} \
+            -e ENABLE_SURGE_DISPATCH=${{ matrix.bonuses }} tests
+      - name: Remove test services and data
+        if: always()
+        run: docker compose --env-file .env.example -f compose.test.yaml down -v

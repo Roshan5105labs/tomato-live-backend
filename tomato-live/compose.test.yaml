@@ -1,0 +1,42 @@
+services:
+  test-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tomato_test
+      POSTGRES_PASSWORD: disposable-test-only
+      POSTGRES_DB: tomato_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato_test -d tomato_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  test-redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  tests:
+    build:
+      context: .
+      target: test
+    depends_on:
+      test-db:
+        condition: service_healthy
+      test-redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://tomato_test:disposable-test-only@test-db:5432/tomato_test
+      REDIS_URL: redis://test-redis:6379/15
+      TOMATO_DISPOSABLE_TESTS: "1"
+      RUN_INTEGRATION: "1"
+      ENABLE_EVAL: "true"
+      ENABLE_ROUTE_BATCHING: "true"
+      ENABLE_SURGE_DISPATCH: "true"
+      JWT_SECRET: disposable-integration-tests-only-000000000000
+      WEBHOOK_SECRET: disposable-integration-webhook-only
+    command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+networks:
+  default:
+    internal: true

@@ -1,6 +1,8 @@
 import hashlib
 import hmac
-import json
+import os
+import subprocess
+import sys
 import time
 from types import SimpleNamespace
 import pytest
@@ -49,3 +51,28 @@ def test_openapi_contract():
     paths=app.openapi()["paths"]
     for path in ("/api/orders","/api/orders/{id}/status","/api/riders/{id}/location","/api/riders/{id}/offers/{offerId}/accept","/api/orders/{id}","/api/orders/{id}/track","/api/eval/actors","/api/payments/webhook","/api/support/ask"):
         assert path in paths
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"TOMATO_DISPOSABLE_TESTS": ""},
+        {"DATABASE_URL": "postgresql+psycopg://test@outside.invalid/tomato"},
+        {"REDIS_URL": "redis://outside.invalid:6379/15"},
+    ],
+)
+def test_integration_guard_refuses_unsafe_settings(override):
+    env = {
+        **os.environ,
+        "RUN_INTEGRATION": "1",
+        "TOMATO_DISPOSABLE_TESTS": "1",
+        "DATABASE_URL": "postgresql+psycopg://tomato_test:disposable-test-only@test-db:5432/tomato_test",
+        "REDIS_URL": "redis://test-redis:6379/15",
+        **override,
+    }
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-p", "no:cacheprovider", "tests/test_unit.py"],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 4
+    assert "Integration tests require the isolated services" in result.stderr

@@ -4,8 +4,9 @@ from sqlalchemy.dialects.postgresql import insert
 from app.models import Actor, Order, Offer, DispatchJob, uid
 from app.auth import role
 from app.errors import fail
-from app.config import now
+from app.config import now, flag
 from app.dispatch import lock_order, lock_rider
+from app.dispatch_policy import rider_plan
 from app.location import position, estimate
 
 TRANSITIONS = {"PLACED": "ACCEPTED", "ACCEPTED": "READY", "READY": "PICKED_UP", "PICKED_UP": "DELIVERED"}
@@ -19,9 +20,15 @@ def serialize(order):
             "delivery_location": {"lat": order.delivery_lat, "lng": order.delivery_lng} if order.delivery_lat is not None else None,
             "created_at": order.created_at.isoformat(), "updated_at": order.updated_at.isoformat()}
 
-def snapshot(order):
+def snapshot(order, session=None):
     pos = position(order.rider_id)
-    return dict(serialize(order), rider_location=pos, eta_minutes=estimate(order, pos))
+    eta = estimate(order, pos)
+    if (session is not None and flag("ENABLE_ROUTE_BATCHING") and eta is not None
+            and order.status in ("READY", "PICKED_UP")):
+        route = rider_plan(session, order.rider_id, pos)
+        if route.get("batched"):
+            eta = route["eta_minutes_by_order"].get(order.id, eta)
+    return dict(serialize(order), rider_location=pos, eta_minutes=eta)
 
 def create_order(s, actor, data, key):
     role(actor, "customer", "admin")

@@ -5,6 +5,7 @@ from app.db import Session
 from app.models import Actor, Order, Offer, DispatchJob
 from app.location import nearby, online
 from app.errors import fail
+from app.dispatch_policy import due_job
 
 ACTIVE = ("READY", "PICKED_UP")
 
@@ -26,8 +27,7 @@ def load(s, rider_id, at, exclude_offer=None):
 
 def process_one():
     with Session.begin() as s:
-        job = s.scalar(select(DispatchJob).where(DispatchJob.completed.is_(False), DispatchJob.run_at <= now())
-                       .order_by(DispatchJob.run_at).limit(1).with_for_update(skip_locked=True))
+        job = due_job(s)
         if not job:
             return False
         order = lock_order(s, job.order_id)

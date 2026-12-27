@@ -19,6 +19,7 @@ from app.errors import APIError, fail
 from app.location import redis, ping
 from app.orders import create_order, transition, serialize, snapshot
 from app.dispatch import accept_offer
+from app.dispatch_policy import rider_plan
 from app.payments import verify, apply_payment
 from app.support import answer
 from app.limits import limit
@@ -119,7 +120,7 @@ def read_order(order_id, actor, tracking=False):
         if not order:
             fail(404,"NOT_FOUND","Order not found")
         order_access(actor, order)
-        return snapshot(order) if tracking else serialize(order)
+        return snapshot(order, s) if tracking else serialize(order)
 
 @app.get("/api/orders/{id}")
 def get_order(id: str, actor=Depends(current_actor)):
@@ -146,6 +147,17 @@ def offers(id: str, actor=Depends(current_actor)):
     with Session() as s:
         pending = s.scalars(select(Offer).where(Offer.rider_id==id,Offer.status=="PENDING",Offer.expires_at>now()).order_by(Offer.created_at))
         return {"offers":[{"offer_id":o.id,"order_id":o.order_id,"expires_at":o.expires_at.isoformat()} for o in pending]}
+
+@app.get("/api/riders/{id}/route")
+def route(id: str, actor=Depends(current_actor)):
+    own_rider(actor, id)
+    with Session() as s:
+        rider = s.get(Actor, id)
+        if not rider or rider.role != "rider":
+            fail(404, "NOT_FOUND", "Rider not found")
+        if not flag("ENABLE_ROUTE_BATCHING"):
+            fail(404, "NOT_FOUND", "Route batching is disabled")
+        return rider_plan(s, id)
 
 @app.post("/api/riders/{id}/offers/{offerId}/accept")
 def accept(id: str, offerId: str, actor=Depends(current_actor)):
@@ -199,5 +211,5 @@ def support(data: SupportRequest, actor=Depends(current_actor)):
         if not order:
             fail(404,"NOT_FOUND","Order not found")
         order_access(actor,order)
-        state = snapshot(order)
+        state = snapshot(order, s)
     return answer(data.question,state,order)
